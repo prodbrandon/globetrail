@@ -8,8 +8,17 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Send, Bot, User, Globe, Loader2, Plane, Hotel, MapPin, Utensils, ChevronDown } from "lucide-react"
+import Image from "next/image"
 // Fast keyword-based classifier for travel queries
 import { NaiveBayesChatClassifier } from "@/lib/naive-bayes-classifier"
+
+// Import ldrs for the Grid animation
+import { grid } from 'ldrs'
+
+// Register the grid component
+if (typeof window !== 'undefined') {
+  grid.register()
+}
 
 // INITIALIZE: Fast travel classifier (no training needed)
 const nbClassifier = new NaiveBayesChatClassifier();
@@ -140,7 +149,7 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
   const [messages, setMessages] = useState<Message[]>([
     {
       id: "1",
-      content: "GlobeTrail AI Assistant is here to help you explore the world. Try asking me something like:\n\n• 'Plan a trip to Paris from New York in December'\n• 'Find flights to Tokyo under $800'\n• 'Recommend hotels in Barcelona'\n• 'What activities can I do in Rome?'",
+      content: "Welcome to GlobeTrail. You can try asking me something like:\n\n• 'Plan a trip to Paris from New York in December'\n• 'Find flights to Tokyo under $800'\n• 'Recommend hotels in Barcelona'\n• 'What activities can I do in Rome?'",
       sender: "bot",
       timestamp: new Date(),
     },
@@ -871,7 +880,7 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
 
   // Keep all your existing JSX exactly as is - no changes needed to the UI
   return (
-    <div className="h-full bg-gradient-to-b from-black via-gray-900 to-black relative">
+    <div className="h-full bg-gradient-to-b from-black via-gray-900 to-black relative flex flex-col">
       {/* Keep all your existing JSX structure unchanged */}
       <div
         className="absolute inset-0 opacity-5"
@@ -884,41 +893,51 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
         }}
       ></div>
 
-      <div className="relative z-10 p-6 border-b border-gray-700/50 bg-black/20 backdrop-blur-sm">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-full bg-transparent border-2 border-white/30 flex items-center justify-center">
-            <Globe className="w-5 h-5 text-white" />
+      <div className="relative z-10 p-3 md:p-6 border-b border-gray-700/50 bg-black/20 backdrop-blur-sm flex-shrink-0">
+        <div className="flex items-center gap-2 md:gap-3">
+          <div className="w-8 h-8 md:w-10 md:h-10 rounded-full bg-transparent border-2 border-white/30 flex items-center justify-center p-1.5 md:p-2">
+            <Image 
+              src="/download (4) (1).svg" 
+              alt="GlobeTrail" 
+              width={24} 
+              height={24}
+              className="w-full h-full"
+            />
           </div>
           <div>
-            <h2 className="text-xl font-semibold text-white font-mono">GlobeTrail</h2>
-            <p className="text-sm text-gray-400 font-mono">Powered by Google Gemini</p>
+            <h2 className="text-lg md:text-xl font-semibold text-white font-mono">GlobeTrail</h2>
+            <p className="text-xs md:text-sm text-gray-400 font-mono">Powered by Google Gemini</p>
           </div>
         </div>
       </div>
 
-      <div className="absolute top-[120px] bottom-[100px] left-0 right-0 z-10">
-        <ScrollArea className="h-full p-6" onScrollCapture={handleScroll} ref={scrollAreaRef}>
-          <div className="space-y-4 pb-4">
+      <div className="flex-1 overflow-hidden relative z-10">
+        <ScrollArea className="h-full p-3 md:p-6" onScrollCapture={handleScroll} ref={scrollAreaRef}>
+          <div className="space-y-3 md:space-y-4 pb-4">
             {messages.map((message) => (
               <div
                 key={message.id}
-                className={`flex gap-3 ${message.sender === "user" ? "justify-end" : "justify-start"}`}
+                className={`flex gap-2 md:gap-3 ${message.sender === "user" ? "justify-end" : "justify-start"}`}
               >
                 {message.sender === "bot" && (
-                  <div className="w-8 h-8 rounded-full bg-transparent border border-white/30 flex items-center justify-center flex-shrink-0">
-                    <Bot className="w-4 h-4 text-white" />
+                  <div className="w-6 h-6 md:w-8 md:h-8 flex items-center justify-center flex-shrink-0">
+                    <l-grid
+                      size="24"
+                      speed="1.5" 
+                      color="rgb(156, 163, 175)"
+                    ></l-grid>
                   </div>
                 )}
                 <div
-                  className={`max-w-[85%] p-3 rounded-lg border font-mono text-sm ${message.sender === "user"
+                  className={`max-w-[85%] p-2 md:p-3 rounded-lg border font-mono text-xs md:text-sm ${message.sender === "user"
                     ? "bg-white/10 border-white/20 text-white backdrop-blur-sm"
                     : "bg-black/40 border-gray-700/50 text-gray-100 backdrop-blur-sm"
                     }`}
                 >
-                  <div className="whitespace-pre-wrap">{message.content}</div>
+                  <div className="whitespace-pre-wrap break-words">{message.content}</div>
 
                   {message.data && message.sender === "bot" && (
-                    <div className="mt-4 pt-4 border-t border-gray-600/30">
+                    <div className="mt-3 md:mt-4 pt-3 md:pt-4 border-t border-gray-600/30">
                       <TravelDataDisplay data={message.data} />
                     </div>
                   )}
@@ -928,18 +947,18 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
                   </p>
                 </div>
                 {message.sender === "user" && (
-                  <div className="w-8 h-8 rounded-full bg-transparent border border-white/30 flex items-center justify-center flex-shrink-0">
-                    <User className="w-4 h-4 text-white" />
+                  <div className="w-6 h-6 md:w-8 md:h-8 rounded-full bg-transparent border border-white/30 flex items-center justify-center flex-shrink-0">
+                    <User className="w-3 h-3 md:w-4 md:h-4 text-white" />
                   </div>
                 )}
               </div>
             ))}
             {isTyping && (
-              <div className="flex gap-3 justify-start">
-                <div className="w-8 h-8 rounded-full bg-transparent border border-white/30 flex items-center justify-center flex-shrink-0">
-                  <Loader2 className="w-4 h-4 text-white animate-spin" />
+              <div className="flex gap-2 md:gap-3 justify-start">
+                <div className="w-6 h-6 md:w-8 md:h-8 rounded-full bg-transparent border border-white/30 flex items-center justify-center flex-shrink-0">
+                  <Loader2 className="w-3 h-3 md:w-4 md:h-4 text-white animate-spin" />
                 </div>
-                <div className="bg-black/40 border border-gray-700/50 text-gray-100 p-3 rounded-lg backdrop-blur-sm">
+                <div className="bg-black/40 border border-gray-700/50 text-gray-100 p-2 md:p-3 rounded-lg backdrop-blur-sm">
                   <div className="flex gap-2 items-center">
                     <span className="text-xs opacity-70">Searching travel options</span>
                     <div className="flex gap-1">
@@ -966,28 +985,28 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
             <Button
               onClick={scrollToBottom}
               size="sm"
-              className="w-10 h-10 rounded-full bg-black/60 border border-white/30 hover:bg-black/80 text-white backdrop-blur-sm shadow-lg transition-all duration-200 hover:scale-105"
+              className="w-8 h-8 md:w-10 md:h-10 rounded-full bg-black/60 border border-white/30 hover:bg-black/80 text-white backdrop-blur-sm shadow-lg transition-all duration-200 hover:scale-105"
             >
-              <ChevronDown className="w-4 h-4" />
+              <ChevronDown className="w-3 h-3 md:w-4 md:h-4" />
             </Button>
           </div>
         )}
       </div>
 
-      <div className="absolute bottom-0 left-0 right-0 z-10 p-6 border-t border-gray-700/50 bg-black/20 backdrop-blur-sm">
+      <div className="relative z-10 p-3 md:p-6 border-t border-gray-700/50 bg-black/20 backdrop-blur-sm flex-shrink-0">
         <div className="flex gap-2">
           <Input
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
             onKeyDown={handleKeyPress}
             placeholder="// query the planet..."
-            className="flex-1 bg-black/40 border-gray-700/50 text-white placeholder-gray-500 focus:border-white/30 font-mono backdrop-blur-sm"
+            className="flex-1 bg-black/40 border-gray-700/50 text-white placeholder-gray-500 focus:border-white/30 font-mono backdrop-blur-sm text-sm md:text-base"
             disabled={isTyping}
           />
           <Button
             onClick={handleSendMessage}
             disabled={!inputValue.trim() || isTyping}
-            className="bg-transparent border border-white/30 hover:bg-white/10 text-white font-mono disabled:opacity-50"
+            className="bg-transparent border border-white/30 hover:bg-white/10 text-white font-mono disabled:opacity-50 min-w-[44px]"
           >
             {isTyping ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
           </Button>

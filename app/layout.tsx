@@ -13,6 +13,12 @@ export const metadata: Metadata = {
     shortcut: '/download (4) (1).svg',
     apple: '/download (4) (1).svg',
   },
+  viewport: {
+    width: 'device-width',
+    initialScale: 1,
+    maximumScale: 5,
+    userScalable: true,
+  },
 }
 
 export default function RootLayout({

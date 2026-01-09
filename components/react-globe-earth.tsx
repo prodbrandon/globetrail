@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, useCallback } from "react"
 import Globe from "react-globe.gl"
 import { AIRPORT_CITIES } from "@/lib/airport-cities"
+import { Pause, Play, ArrowRight, ArrowLeftRight, Plane, RotateCcw, Plus } from "lucide-react"
 
 interface City {
     name: string
@@ -95,6 +96,18 @@ export default function ReactGlobeEarth({ className = "", onFlightSearch }: Reac
     const [roundTripMode, setRoundTripMode] = useState(false)
     const [globeSettings, setGlobeSettings] = useState(getGlobeSettings())
     const [currentTime, setCurrentTime] = useState(new Date())
+    const [isMobile, setIsMobile] = useState(false)
+    const [isMenuOpen, setIsMenuOpen] = useState(false)
+
+    // Detect mobile device
+    useEffect(() => {
+        const checkMobile = () => {
+            setIsMobile(window.innerWidth < 768)
+        }
+        checkMobile()
+        window.addEventListener('resize', checkMobile)
+        return () => window.removeEventListener('resize', checkMobile)
+    }, [])
 
     // Prepare cities data with colors based on selection state
     const citiesData = CITIES.map(city => {
@@ -109,10 +122,14 @@ export default function ReactGlobeEarth({ className = "", onFlightSearch }: Reac
         else if (isHovered) color = "#ffd93d" // Yellow for hovered
         else if (isConnected) color = "#00ff88" // Green for connected
 
+        // Larger points on mobile for easier tapping
+        const baseSize = isMobile ? 0.25 : 0.15
+        const selectedSize = isMobile ? 0.5 : 0.4
+
         return {
             ...city,
             color,
-            size: (isSelected || isHovered || isConnected) ? 0.4 : 0.15
+            size: (isSelected || isHovered || isConnected) ? selectedSize : baseSize
         }
     })
 
@@ -223,16 +240,22 @@ export default function ReactGlobeEarth({ className = "", onFlightSearch }: Reac
         }
     }, [])
 
-    // Auto-rotation effect
+    // Auto-rotation effect - slower on mobile to save battery
     useEffect(() => {
         if (!globeRef.current) return
 
         const controls = globeRef.current.controls()
         if (controls) {
             controls.autoRotate = autoRotate
-            controls.autoRotateSpeed = 0.5
+            controls.autoRotateSpeed = isMobile ? 0.3 : 0.5
+            // Enable touch controls
+            controls.enableZoom = true
+            controls.enablePan = true
+            controls.enableRotate = true
+            controls.rotateSpeed = isMobile ? 0.5 : 1
+            controls.zoomSpeed = isMobile ? 0.5 : 1
         }
-    }, [autoRotate])
+    }, [autoRotate, isMobile])
 
     // Handle loading state
     useEffect(() => {
@@ -349,8 +372,8 @@ export default function ReactGlobeEarth({ className = "", onFlightSearch }: Reac
 
             />
 
-            {/* Clock Display */}
-            <div className="absolute top-4 left-4 text-white px-3 py-2 rounded-md bg-black/60 backdrop-blur z-10 font-mono">
+            {/* Clock Display - Hidden on mobile */}
+            <div className="hidden md:block absolute top-4 left-4 text-white px-3 py-2 rounded-md bg-black/60 backdrop-blur z-10 font-mono">
                 <div className="flex items-center gap-2 mb-1">
                     <span className={`inline-block w-2 h-2 rounded-full ${isDayTime() ? 'bg-yellow-400' : 'bg-blue-400'}`}></span>
                     <span className="text-lg font-bold">{formatTime(currentTime)}</span>
@@ -378,64 +401,118 @@ export default function ReactGlobeEarth({ className = "", onFlightSearch }: Reac
                 </div>
             )}
 
-            {/* Instructions */}
-            <div className="absolute bottom-4 left-4 text-xs text-white/70 px-2 py-1 rounded-md bg-black/50 backdrop-blur z-10">
-                <div>Click cities to create {roundTripMode ? 'round-trip' : 'one-way'} connections ({connections.length}/{MAX_CONNECTIONS})</div>
-                <div className="mt-1">Drag to rotate • Scroll to zoom • {CITIES.length} airports worldwide</div>
-                <div className="mt-1 flex items-center gap-1">
+            {/* Instructions - Simplified and shortened on mobile */}
+            <div className="absolute bottom-4 left-4 text-xs text-white/70 px-3 py-2 rounded-full bg-black/60 backdrop-blur z-10 border border-white/10">
+                <div className="flex items-center gap-2">
+                    <span className="md:hidden">{connections.length}/{MAX_CONNECTIONS}</span>
+                    <span className="hidden md:inline">Click cities • {connections.length}/{MAX_CONNECTIONS} connections</span>
                     <span className={`inline-block w-2 h-2 rounded-full ${isDayTime() ? 'bg-yellow-400' : 'bg-blue-400'}`}></span>
-                    {isDayTime() ? '☀️ Day Mode' : '🌙 Night Mode'}
+                    <span className="hidden md:inline">{isDayTime() ? '☀️ Day' : '🌙 Night'}</span>
                 </div>
             </div>
 
-            {/* Controls */}
-            <div className="absolute bottom-4 right-4 flex gap-2 z-10">
-                <button
-                    onClick={() => setAutoRotate(!autoRotate)}
-                    className={`px-3 py-1 text-xs rounded-md backdrop-blur transition-colors ${autoRotate ? "bg-blue-600/80 text-white" : "bg-gray-900/80 text-white/70 hover:bg-gray-800/80"
-                        }`}
-                >
-                    {autoRotate ? "Stop Rotation" : "Auto Rotate"}
-                </button>
+            {/* Controls - Popout menu on mobile, inline on desktop */}
+            <div className="absolute bottom-4 right-4 z-10">
+                {isMobile ? (
+                    <>
+                        {/* Mobile: Popout Menu - Icon only buttons in corner */}
+                        <div className={`flex flex-col gap-2 mb-2 items-end transition-all duration-300 ${isMenuOpen ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4 pointer-events-none'}`}>
+                            <button
+                                onClick={() => setAutoRotate(!autoRotate)}
+                                className={`w-12 h-12 rounded-full backdrop-blur transition-all border border-white/20 shadow-lg flex items-center justify-center ${autoRotate ? "bg-blue-600/90 text-white" : "bg-gray-900/90 text-white/70"
+                                    }`}
+                            >
+                                {autoRotate ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+                            </button>
 
-                <button
-                    onClick={() => setRoundTripMode(!roundTripMode)}
-                    className={`px-3 py-1 text-xs rounded-md backdrop-blur transition-colors ${roundTripMode
-                        ? "bg-green-600/80 text-white"
-                        : "bg-gray-900/80 text-white/70 hover:bg-gray-800/80"
-                        }`}
-                >
-                    {roundTripMode ? "Round Trip ✈️" : "One Way →"}
-                </button>
+                            <button
+                                onClick={() => setRoundTripMode(!roundTripMode)}
+                                className={`w-12 h-12 rounded-full backdrop-blur transition-all border border-white/20 shadow-lg flex items-center justify-center ${roundTripMode
+                                    ? "bg-green-600/90 text-white"
+                                    : "bg-gray-900/90 text-white/70"
+                                    }`}
+                            >
+                                {roundTripMode ? <ArrowLeftRight className="w-5 h-5" /> : <ArrowRight className="w-5 h-5" />}
+                            </button>
 
-                {selectedCities.length >= 2 && (
-                    <button
-                        onClick={handleFlightSearch}
-                        className="px-3 py-1 text-xs rounded-md bg-blue-600/80 text-white backdrop-blur hover:bg-blue-700/80 transition-colors animate-pulse"
-                    >
-                        Search Flights ✈️
-                    </button>
+                            {selectedCities.length >= 2 && (
+                                <button
+                                    onClick={handleFlightSearch}
+                                    className="w-12 h-12 rounded-full bg-blue-600/90 text-white backdrop-blur border border-white/20 shadow-lg transition-all animate-pulse flex items-center justify-center"
+                                >
+                                    <Plane className="w-5 h-5" />
+                                </button>
+                            )}
+
+                            <button
+                                onClick={resetConnections}
+                                className="w-12 h-12 rounded-full bg-red-600/90 text-white backdrop-blur border border-white/20 shadow-lg transition-all flex items-center justify-center"
+                                disabled={connections.length === 0}
+                            >
+                                <RotateCcw className="w-5 h-5" />
+                            </button>
+                        </div>
+
+                        {/* Menu Toggle Button */}
+                        <button
+                            onClick={() => setIsMenuOpen(!isMenuOpen)}
+                            className={`w-12 h-12 rounded-full backdrop-blur transition-all border border-white/20 shadow-lg flex items-center justify-center ${isMenuOpen ? 'bg-gray-900/90 text-white rotate-45' : 'bg-blue-600/90 text-white'}`}
+                        >
+                            <Plus className="w-6 h-6" />
+                        </button>
+                    </>
+                ) : (
+                    /* Desktop: Inline buttons */
+                    <div className="flex flex-row gap-2">
+                        <button
+                            onClick={() => setAutoRotate(!autoRotate)}
+                            className={`px-4 py-2 text-sm rounded-full backdrop-blur transition-all border border-white/20 flex items-center gap-2 ${autoRotate ? "bg-blue-600/90 text-white" : "bg-gray-900/90 text-white/70 hover:bg-gray-800/90"
+                                }`}
+                        >
+                            {autoRotate ? <><Pause className="w-4 h-4" /> Stop Rotation</> : <><Play className="w-4 h-4" /> Auto Rotate</>}
+                        </button>
+
+                        <button
+                            onClick={() => setRoundTripMode(!roundTripMode)}
+                            className={`px-4 py-2 text-sm rounded-full backdrop-blur transition-all border border-white/20 flex items-center gap-2 ${roundTripMode
+                                ? "bg-green-600/90 text-white"
+                                : "bg-gray-900/90 text-white/70 hover:bg-gray-800/90"
+                                }`}
+                        >
+                            {roundTripMode ? <><ArrowLeftRight className="w-4 h-4" /> Round Trip</> : <><ArrowRight className="w-4 h-4" /> One Way</>}
+                        </button>
+
+                        {selectedCities.length >= 2 && (
+                            <button
+                                onClick={handleFlightSearch}
+                                className="px-4 py-2 text-sm rounded-full bg-blue-600/90 text-white backdrop-blur hover:bg-blue-700/90 transition-all border border-white/20 animate-pulse flex items-center gap-2"
+                            >
+                                <Plane className="w-4 h-4" /> Search Flights
+                            </button>
+                        )}
+
+                        <button
+                            onClick={resetConnections}
+                            className="px-4 py-2 text-sm rounded-full bg-red-600/90 text-white backdrop-blur hover:bg-red-700/90 transition-all border border-white/20 flex items-center gap-2"
+                            disabled={connections.length === 0}
+                        >
+                            <RotateCcw className="w-4 h-4" /> Reset ({connections.length})
+                        </button>
+                    </div>
                 )}
-
-                <button
-                    onClick={resetConnections}
-                    className="px-3 py-1 text-xs rounded-md bg-red-600/80 text-white backdrop-blur hover:bg-red-700/80 transition-colors"
-                    disabled={connections.length === 0}
-                >
-                    Reset ({connections.length})
-                </button>
             </div>
 
             {/* Connection Status - Only show when at max limit */}
             {connections.length >= MAX_CONNECTIONS && (
-                <div className="absolute top-24 left-4 text-sm text-white px-3 py-2 rounded-md bg-red-600/80 backdrop-blur z-10">
-                    🚫 Maximum connections reached! Reset to start over.
+                <div className="absolute top-4 md:top-24 left-4 text-xs md:text-sm text-white px-2 md:px-3 py-1 md:py-2 rounded-md bg-red-600/80 backdrop-blur z-10 max-w-[calc(100%-2rem)]">
+                    🚫 <span className="hidden md:inline">Maximum connections reached! Reset to start over.</span>
+                    <span className="md:hidden">Max reached!</span>
                 </div>
             )}
 
-            {/* Connection List */}
+            {/* Connection List - Hidden on mobile to save space */}
             {connections.length > 0 && (
-                <div className="absolute top-4 right-4 text-sm text-white max-w-64 z-10">
+                <div className="hidden md:block absolute top-4 right-4 text-sm text-white max-w-64 z-10">
                     <div className="bg-green-600/80 backdrop-blur px-3 py-2 rounded-md">
                         <div className="font-semibold mb-1">Active Connections:</div>
                         {connections.map((conn) => (
