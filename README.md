@@ -25,13 +25,6 @@ We used a modern, scalable stack:
 
 ### What's next for Globetrail
 
-The running app is the globe and the search chat. The original agent (itineraries, conversation memory, restaurants, price clusters) was removed in the REST rewrite. The revamp puts that agent back as one tool-using model, on a stack that fits a $350 AWS credit grant.
-
-- [Codebase index](docs/CODEBASE_INDEX.md) — what each file does, which endpoints are live, and what the deleted agent actually did.
-- [Revamp plan](docs/REVAMP.md) — build order, starting with date and response-model fixes, then Bedrock, then the itinerary page.
-
-Later, after that plan:
-
 - Add real-time collaboration for group trip planning.
 - Integrate booking capabilities directly into the platform.
 - Expand the agent’s knowledge with user feedback and preferences over time.
