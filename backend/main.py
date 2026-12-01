@@ -11,6 +11,7 @@ import json
 import aiohttp
 import google.generativeai as genai
 from datetime import datetime, timedelta
+from travel_params import date_prompt_rules, filter_flights, filter_hotels, finalize_search_params
 
 load_dotenv()
 
@@ -21,6 +22,7 @@ class FlightSearchRequest(BaseModel):
     user_id: Optional[str] = None
     locations: Optional[list] = None  # For multi-location searches from globe
     trip_type: Optional[str] = None  # 'round_trip' or 'one_way'
+    budget: Optional[float] = None
 
 
 class FlightSearchResponse(BaseModel):
@@ -28,6 +30,9 @@ class FlightSearchResponse(BaseModel):
     data: Optional[Dict[Any, Any]] = None
     error: Optional[str] = None
     extracted_params: Optional[Dict[str, Any]] = None
+    needs_clarification: bool = False
+    follow_up_question: Optional[str] = None
+    missing_info: Optional[list] = None
 
 
 class PlacesSearchRequest(BaseModel):
@@ -42,6 +47,9 @@ class PlacesSearchResponse(BaseModel):
     destination_city: Optional[str] = None
     natural_language_response: Optional[str] = None
     is_fallback: Optional[bool] = False
+    needs_clarification: bool = False
+    follow_up_question: Optional[str] = None
+    missing_info: Optional[list] = None
 
 
 class CombinedTravelRequest(BaseModel):
@@ -49,6 +57,7 @@ class CombinedTravelRequest(BaseModel):
     user_id: str = "hackathon_user"
     conversation_id: str = None
     force_refresh: bool = False
+    budget: Optional[float] = None
 
 
 class CombinedTravelResponse(BaseModel):
@@ -56,6 +65,12 @@ class CombinedTravelResponse(BaseModel):
     data: dict = None
     error: str = None
     places: list = None
+    flights: Optional[Dict[str, Any]] = None
+    hotels: Optional[list] = None
+    search_params: Optional[Dict[str, Any]] = None
+    needs_clarification: bool = False
+    follow_up_question: Optional[str] = None
+    missing_info: Optional[list] = None
 
 
 class NaturalLanguageRequest(BaseModel):
@@ -77,6 +92,7 @@ class HotelSearchRequest(BaseModel):
     adults: Optional[int] = None  # Override if specified
     children: Optional[int] = None  # Override if specified
     user_id: Optional[str] = None
+    budget: Optional[float] = None
 
 
 class HotelSearchResponse(BaseModel):
@@ -84,6 +100,9 @@ class HotelSearchResponse(BaseModel):
     data: Optional[list] = None
     error: Optional[str] = None
     search_params: Optional[Dict[str, Any]] = None
+    needs_clarification: bool = False
+    follow_up_question: Optional[str] = None
+    missing_info: Optional[list] = None
 
 
 async def get_places_for_destination(destination_city: str, api_key: str) -> Optional[list]:
@@ -187,11 +206,8 @@ async def search_hotels_serp(destination_city: str, check_in_date: str = None, c
     if not serp_key:
         raise HTTPException(status_code=500, detail="SERP API key not configured")
 
-    # Default dates if not provided (30 days from now for check-in, 33 days from now for check-out)
-    if not check_in_date:
-        check_in_date = (datetime.now() + timedelta(days=30)).strftime('%Y-%m-%d')
-    if not check_out_date:
-        check_out_date = (datetime.now() + timedelta(days=33)).strftime('%Y-%m-%d')
+    if not check_in_date or not check_out_date:
+        raise HTTPException(status_code=400, detail="Hotel search requires a check-in and check-out date")
 
     # Build SERP API parameters for hotels
     serp_params = {
@@ -319,7 +335,7 @@ def format_hotel_data(hotel_data: Dict[str, Any], search_params: Dict[str, Any])
                     'link': option.get('url', option.get('link', '')),
                     'price_description': option.get('description', '')
                 }
-                booking_options.append(option)
+                booking_options.append(booking_option)
 
         formatted_hotel['booking_options'] = booking_options
         formatted_hotels.append(formatted_hotel)
@@ -384,26 +400,60 @@ def validate_travel_params(params: Dict[str, Any], required_fields: list) -> tup
 
     return True, [], ""
 
-async def parse_enhanced_travel_request(user_input: str) -> Dict[str, Any]:
+
+def _json_from_model_text(text: str) -> dict:
+    text = text.strip()
+    if text.startswith("```json"):
+        text = text[7:]
+        if text.endswith("```"):
+            text = text[:-3]
+    elif text.startswith("```"):
+        text = text[3:]
+        if text.endswith("```"):
+            text = text[:-3]
+    return json.loads(text.strip())
+
+
+async def _gemini_json(prompt: str) -> dict:
+    gemini_key = os.getenv("GEMINI_API_KEY")
+    if not gemini_key:
+        raise RuntimeError("Gemini API key not configured")
+    genai.configure(api_key=gemini_key)
+    model = genai.GenerativeModel("gemini-2.5-flash")
+    response = await asyncio.to_thread(model.generate_content, prompt)
+    return _json_from_model_text(response.text)
+
+
+def _finish_parse(
+    user_input: str,
+    params: Optional[dict],
+    locations: Optional[list] = None,
+    trip_type: Optional[str] = None,
+    budget: Optional[float] = None,
+) -> dict:
+    return finalize_search_params(
+        user_input,
+        params,
+        locations=locations,
+        trip_type=trip_type,
+        budget=budget,
+    )
+
+
+def _usable_without_model(params: dict) -> bool:
+    return bool(params.get("departure_id") and params.get("arrival_id")) or bool(params.get("destination_city"))
+
+
+async def parse_enhanced_travel_request(user_input: str, budget: Optional[float] = None) -> Dict[str, Any]:
     """Use Gemini to parse travel request with both flight and destination info"""
 
-    gemini_key = os.getenv('GEMINI_API_KEY')
-    if not gemini_key:
-        raise HTTPException(status_code=500, detail="Gemini API key not configured")
+    today = datetime.now()
+    current_datetime = today.strftime('%Y-%m-%d %H:%M:%S')
 
-    genai.configure(api_key=gemini_key)
-    model = genai.GenerativeModel('gemini-2.5-flash')
-
-    # Get current date for context
-    current_date = datetime.now().strftime('%Y-%m-%d')
-    current_datetime = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    default_outbound = (datetime.now() + timedelta(days=30)).strftime('%Y-%m-%d')
-    
     parse_prompt = f"""
     Current date and time: {current_datetime}
-    Today's date: {current_date}
-    Default outbound date (30 days from today): {default_outbound}
-    
+    {date_prompt_rules(today)}
+
     Parse this travel request: "{user_input}"
 
     Extract these exact parameters:
@@ -427,62 +477,47 @@ async def parse_enhanced_travel_request(user_input: str) -> Dict[str, Any]:
     - For "from Los Angeles to Tokyo" -> departure_id: "LAX", arrival_id: "NRT", destination_city: "Tokyo"
     - For "Boston to London trip" -> departure_id: "BOS", arrival_id: "LHR", destination_city: "London"
     - type: "1" for round-trip, "2" for one-way
-    - return_date: null if one-way, calculate date if round-trip (default 7 days after outbound)
-    - outbound_date: ALWAYS set to {default_outbound} (30 days from today)
     - adults: extract number or default 1
     - children: extract number or default 0
     - currency: always "USD"
     - hl: always "en"
+    - Phoenix->PHX. When the user writes an airport code in parentheses, use that code.
 
     EXAMPLE:
     Input: "Round trip from New York to Paris for 2 people"
-    Output: {{"departure_id": "JFK", "arrival_id": "CDG", "destination_city": "Paris", ...}}
+    Output: {{"departure_id": "JFK", "arrival_id": "CDG", "destination_city": "Paris", "outbound_date": null, ...}}
 
     Return ONLY the JSON object, no other text.
     """
 
     try:
-        response = await asyncio.to_thread(model.generate_content, parse_prompt)
-
-        # Extract JSON from response
-        text = response.text.strip()
-        if text.startswith('```json'):
-            text = text[7:-3]
-        elif text.startswith('```'):
-            text = text[3:-3]
-
-        params = json.loads(text)
-        return params
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to parse travel request: {str(e)}")
+        params = await _gemini_json(parse_prompt)
+        return _finish_parse(user_input, params, budget=budget)
+    except Exception as error:
+        fallback = _finish_parse(user_input, {}, budget=budget)
+        if _usable_without_model(fallback):
+            return fallback
+        raise HTTPException(status_code=500, detail=f"Failed to parse travel request: {str(error)}")
 
 
-async def parse_flight_request_with_locations(user_input: str, locations: list, trip_type: Optional[str] = None) -> Dict[str, Any]:
+async def parse_flight_request_with_locations(
+    user_input: str,
+    locations: list,
+    trip_type: Optional[str] = None,
+    budget: Optional[float] = None,
+) -> Dict[str, Any]:
     """Parse flight request with globe-selected locations"""
     
-    gemini_key = os.getenv('GEMINI_API_KEY')
-    if not gemini_key:
-        raise HTTPException(status_code=500, detail="Gemini API key not configured")
-
-    genai.configure(api_key=gemini_key)
-    model = genai.GenerativeModel('gemini-2.5-flash')
-
-    # Create location context
     location_names = [loc['name'] for loc in locations]
     origin = locations[0]['name']
     destination = locations[-1]['name']
-    
-    # Get current date for context
-    current_date = datetime.now().strftime('%Y-%m-%d')
-    current_datetime = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    default_outbound = (datetime.now() + timedelta(days=30)).strftime('%Y-%m-%d')
-    
+    today = datetime.now()
+    current_datetime = today.strftime('%Y-%m-%d %H:%M:%S')
+
     parse_prompt = f"""
     Current date and time: {current_datetime}
-    Today's date: {current_date}
-    Default outbound date (30 days from today): {default_outbound}
-    
+    {date_prompt_rules(today)}
+
     Parse this flight request with selected locations: "{user_input}"
     
     Selected locations from globe: {location_names}
@@ -512,59 +547,37 @@ async def parse_flight_request_with_locations(user_input: str, locations: list, 
       * If trip_type is "one_way": use "2"  
       * If not specified: analyze the message for keywords like "round trip", "return", "one way"
       * Default to round-trip if unclear
-    - return_date: null if one-way, calculate date if round-trip (default 7 days after outbound)
-    - outbound_date: ALWAYS set to {default_outbound} (30 days from today)
     - adults: extract number or default 1
     - children: extract number or default 0
-    - currency: always "USD" 
+    - currency: always "USD"
     - hl: always "en"
+    - Prefer the IATA code on each selected location when one is provided.
 
     Return ONLY the JSON object, no other text.
     """
 
     try:
-        response = await asyncio.to_thread(model.generate_content, parse_prompt)
-
-        # Extract JSON from response
-        text = response.text.strip()
-        if text.startswith('```json'):
-            text = text[7:-3]
-        elif text.startswith('```'):
-            text = text[3:-3]
-
-        params = json.loads(text)
-        
-        # Add location metadata
-        params['selected_locations'] = locations
-        params['origin_city'] = origin
-        params['destination_city'] = destination
-        
-        return params
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to parse flight request with locations: {str(e)}")
+        params = await _gemini_json(parse_prompt)
+    except Exception:
+        params = {}
+    params['selected_locations'] = locations
+    return _finish_parse(user_input, params, locations=locations, trip_type=trip_type, budget=budget)
 
 
-async def parse_flight_request(user_input: str, trip_type: Optional[str] = None) -> Dict[str, Any]:
+async def parse_flight_request(
+    user_input: str,
+    trip_type: Optional[str] = None,
+    budget: Optional[float] = None,
+) -> Dict[str, Any]:
     """Use Gemini to parse flight request into SERP API parameters (basic version)"""
 
-    gemini_key = os.getenv('GEMINI_API_KEY')
-    if not gemini_key:
-        raise HTTPException(status_code=500, detail="Gemini API key not configured")
+    today = datetime.now()
+    current_datetime = today.strftime('%Y-%m-%d %H:%M:%S')
 
-    genai.configure(api_key=gemini_key)
-    model = genai.GenerativeModel('gemini-2.5-flash')
-
-    # Get current date for context
-    current_date = datetime.now().strftime('%Y-%m-%d')
-    current_datetime = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    default_outbound = (datetime.now() + timedelta(days=30)).strftime('%Y-%m-%d')
-    
     parse_prompt = f"""
     Current date and time: {current_datetime}
-    Today's date: {current_date}
-    Default outbound date (30 days from today): {default_outbound}
-    
+    {date_prompt_rules(today)}
+
     Parse this flight request: "{user_input}"
     Trip type preference: {trip_type or 'not specified'}
 
@@ -592,35 +605,27 @@ async def parse_flight_request(user_input: str, trip_type: Optional[str] = None)
       * If trip_type is "one_way": use "2"  
       * If not specified: analyze the message for keywords like "round trip", "return", "one way"
       * Default to round-trip if unclear
-    - return_date: null if one-way, calculate date if round-trip (default 7 days after outbound)
-    - outbound_date: ALWAYS set to {default_outbound} (30 days from today)
     - adults: extract number or default 1
     - children: extract number or default 0
-    - currency: always "USD" 
+    - currency: always "USD"
     - hl: always "en"
+    - Phoenix->PHX. When the user writes an airport code in parentheses, use that code.
 
     EXAMPLE:
     Input: "Flight from Boston to London"
-    Output: {{"departure_id": "BOS", "arrival_id": "LHR", "destination_city": "London", ...}}
+    Output: {{"departure_id": "BOS", "arrival_id": "LHR", "destination_city": "London", "outbound_date": null}}
 
     Return ONLY the JSON object, no other text.
     """
 
     try:
-        response = await asyncio.to_thread(model.generate_content, parse_prompt)
-
-        # Extract JSON from response
-        text = response.text.strip()
-        if text.startswith('```json'):
-            text = text[7:-3]
-        elif text.startswith('```'):
-            text = text[3:-3]
-
-        params = json.loads(text)
-        return params
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to parse flight request: {str(e)}")
+        params = await _gemini_json(parse_prompt)
+        return _finish_parse(user_input, params, trip_type=trip_type, budget=budget)
+    except Exception as error:
+        fallback = _finish_parse(user_input, {}, trip_type=trip_type, budget=budget)
+        if _usable_without_model(fallback):
+            return fallback
+        raise HTTPException(status_code=500, detail=f"Failed to parse flight request: {str(error)}")
 
 
 async def search_flights_serp(params: Dict[str, Any]) -> Dict[str, Any]:
@@ -806,10 +811,14 @@ async def search_flights(request: FlightSearchRequest):
         if request.locations and len(request.locations) >= 2:
             print(f"🌍 Globe locations provided: {[loc['name'] for loc in request.locations]}")
             print(f"🎯 Trip type specified: {request.trip_type}")
-            extracted_params = await parse_flight_request_with_locations(request.message, request.locations, request.trip_type)
+            extracted_params = await parse_flight_request_with_locations(
+                request.message, request.locations, request.trip_type, budget=request.budget
+            )
         else:
             print(f"🎯 Trip type specified: {request.trip_type}")
-            extracted_params = await parse_flight_request(request.message, request.trip_type)
+            extracted_params = await parse_flight_request(
+                request.message, request.trip_type, budget=request.budget
+            )
 
         # Step 2: Validate required parameters
         required_fields = ['departure_id', 'arrival_id', 'outbound_date']
@@ -830,6 +839,11 @@ async def search_flights(request: FlightSearchRequest):
 
         # Step 4: Format data for frontend (flights only)
         formatted_data = format_enhanced_flight_data(flight_data, extracted_params)
+        kept, omitted = filter_flights(formatted_data.get("flights") or [], extracted_params.get("max_price"))
+        formatted_data["flights"] = kept
+        formatted_data["total_results"] = len(kept)
+        formatted_data["price_ceiling"] = extracted_params.get("max_price")
+        formatted_data["omitted_over_budget"] = omitted
 
         return FlightSearchResponse(
             success=True,
@@ -981,7 +995,7 @@ async def combined_travel_search(request: CombinedTravelRequest):
         print(f"🌍 Combined travel search: {request.message}")
 
         # Step 1: Parse the travel request to validate we have enough info
-        extracted_params = await parse_enhanced_travel_request(request.message)
+        extracted_params = await parse_enhanced_travel_request(request.message, budget=request.budget)
 
         # Step 2: Validate required parameters for complete travel search
         required_fields = ['departure_id', 'arrival_id', 'destination_city', 'outbound_date']
@@ -1000,8 +1014,12 @@ async def combined_travel_search(request: CombinedTravelRequest):
         print("🔄 Calling flights, hotels, and places endpoints...")
 
         # Create request objects for each endpoint
-        flight_request = FlightSearchRequest(message=request.message, user_id=request.user_id)
-        hotel_request = HotelSearchRequest(message=request.message, user_id=request.user_id)
+        flight_request = FlightSearchRequest(
+            message=request.message, user_id=request.user_id, budget=request.budget
+        )
+        hotel_request = HotelSearchRequest(
+            message=request.message, user_id=request.user_id, budget=request.budget
+        )
         places_request = PlacesSearchRequest(destination_city=extracted_params['destination_city'])
 
         # Call all three endpoints concurrently
@@ -1081,17 +1099,6 @@ async def combined_travel_search(request: CombinedTravelRequest):
             error=f"Unexpected error: {str(e)}"
         )
 
-    except HTTPException as e:
-        return CombinedTravelResponse(
-            success=False,
-            error=e.detail
-        )
-    except Exception as e:
-        return CombinedTravelResponse(
-            success=False,
-            error=f"Unexpected error: {str(e)}"
-        )
-
 
 @app.post("/api/hotels/search", response_model=HotelSearchResponse)
 async def search_hotels(request: HotelSearchRequest):
@@ -1113,11 +1120,11 @@ async def search_hotels(request: HotelSearchRequest):
     try:
         # Step 1: Parse the travel request to extract destination and dates
         print(f"🏨 Parsing travel request for hotels: {request.message}")
-        extracted_params = await parse_enhanced_travel_request(request.message)
+        extracted_params = await parse_enhanced_travel_request(request.message, budget=request.budget)
 
         # Step 2: Validate required information for hotels
         destination_city = extracted_params.get('destination_city')
-        outbound_date = extracted_params.get('outbound_date')
+        outbound_date = request.check_in_date or extracted_params.get('outbound_date')
 
         missing_info = []
         if not destination_city:
@@ -1176,6 +1183,9 @@ async def search_hotels(request: HotelSearchRequest):
             'adults': adults,
             'children': children
         })
+        formatted_hotels, omitted_over_budget = filter_hotels(
+            formatted_hotels, extracted_params.get("max_price")
+        )
 
         print(f"✅ Found {len(formatted_hotels)} hotels in {destination_city}")
 
@@ -1217,7 +1227,9 @@ async def search_hotels(request: HotelSearchRequest):
                     'check_out_date': request.check_out_date is not None,
                     'adults': request.adults is not None,
                     'children': request.children is not None
-                }
+                },
+                'price_ceiling': extracted_params.get("max_price"),
+                'omitted_over_budget': omitted_over_budget,
             }
         )
 
