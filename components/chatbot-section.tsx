@@ -23,6 +23,8 @@ if (typeof window !== 'undefined') {
 // INITIALIZE: Fast travel classifier (no training needed)
 const nbClassifier = new NaiveBayesChatClassifier();
 
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000"
+
 // Keep all your existing interfaces unchanged
 interface Message {
   id: string
@@ -138,6 +140,7 @@ interface City {
   lat: number
   country: string
   roundTripMode?: boolean
+  iata?: string
 }
 
 interface ChatbotSectionRef {
@@ -159,6 +162,7 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
   const [showScrollButton, setShowScrollButton] = useState(false)
   const scrollAreaRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const pendingQueryRef = useRef<string | null>(null)
 
   // Expose flight search functionality to parent component
   useImperativeHandle(ref, () => ({
@@ -170,42 +174,12 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
   const handleFlightSearchFromGlobe = async (locations: City[]) => {
     if (locations.length < 2) return
 
-    // Calculate the date 30 days from now
-    const today = new Date()
-    const outboundDate = new Date(today)
-    outboundDate.setDate(today.getDate() + 30)
-    const formattedDate = outboundDate.toISOString().split('T')[0] // YYYY-MM-DD format
-
-    // Check if round trip mode is enabled (from the first location's metadata)
     const isRoundTrip = locations[0]?.roundTripMode || false
-
-    // Create a natural language query from the selected locations
-    const origin = locations[0]
-    const destination = locations[locations.length - 1] // Use last selected as destination
-
-    let flightQuery = ''
-
-    if (isRoundTrip) {
-      // Calculate return date (7 days after departure for round trip)
-      const returnDate = new Date(outboundDate)
-      returnDate.setDate(outboundDate.getDate() + 7)
-      const formattedReturnDate = returnDate.toISOString().split('T')[0]
-
-      if (locations.length > 2) {
-        const intermediateStops = locations.slice(1, -1).map(city => city.name).join(', ')
-        flightQuery = `Round trip multi-city flight: ${origin.name} → ${intermediateStops} → ${destination.name}, departing ${formattedDate} and returning ${formattedReturnDate}`
-      } else {
-        flightQuery = `Round trip flights from ${origin.name} to ${destination.name}, departing ${formattedDate} and returning ${formattedReturnDate}`
-      }
-    } else {
-      // One way flight
-      if (locations.length > 2) {
-        const intermediateStops = locations.slice(1, -1).map(city => city.name).join(', ')
-        flightQuery = `One way multi-city flight: ${origin.name} → ${intermediateStops} → ${destination.name} departing ${formattedDate}`
-      } else {
-        flightQuery = `One way flight from ${origin.name} to ${destination.name} departing ${formattedDate}`
-      }
-    }
+    const label = (city: City) => city.iata ? `${city.name} (${city.iata})` : city.name
+    const tripLabel = isRoundTrip ? "Round trip" : "One way"
+    const flightQuery = locations.length === 2
+      ? `${tripLabel} flights from ${label(locations[0])} to ${label(locations[1])}`
+      : `${tripLabel} flights ${locations.map(label).join(" → ")}`
 
     // Add the query as a user message and trigger search
     const userMessage: Message = {
@@ -224,7 +198,7 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
 
       let flightsResult = null
       if (searchIntent.needsFlights) {
-        const flightsResponse = await fetch('https://globetrail-ysb8.onrender.com/api/flights/search', {
+        const flightsResponse = await fetch(`${API_BASE_URL}/api/flights/search`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -232,8 +206,9 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
           body: JSON.stringify({
             message: flightQuery,
             user_id: "hackathon_user",
-            locations: locations, // Pass the selected locations as metadata
-            trip_type: isRoundTrip ? 'round_trip' : 'one_way'
+            locations: locations,
+            trip_type: isRoundTrip ? 'round_trip' : 'one_way',
+            budget: searchIntent.budget
           })
         })
 
@@ -242,7 +217,16 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
         }
       }
 
-      if (flightsResult?.success) {
+      const globeFollowUp = clarificationText(flightsResult)
+      if (globeFollowUp) {
+        pendingQueryRef.current = flightQuery
+        setMessages((prev) => [...prev, {
+          id: (Date.now() + 1).toString(),
+          content: globeFollowUp,
+          sender: "bot",
+          timestamp: new Date(),
+        }])
+      } else if (flightsResult?.success && flightsResult.data) {
         const combinedData: TravelData = {
           raw_data: {
             flights: flightsResult.data.flights?.map((flight: any, index: number) => ({
@@ -268,10 +252,9 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
           }
         }
 
-        const formattedContent = formatTravelResponse(combinedData)
         const botMessage: Message = {
           id: (Date.now() + 1).toString(),
-          content: formattedContent,
+          content: flightResultText(flightsResult, combinedData),
           sender: "bot",
           timestamp: new Date(),
           data: combinedData
@@ -301,6 +284,7 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
     needsPlaces: boolean;
     destination?: string;
     tripType?: 'round_trip' | 'one_way';
+    budget?: number;
   } => {
     // ENHANCED: Use fast keyword classification
     const comprehensive = nbClassifier.analyzeComprehensive(message);
@@ -447,16 +431,44 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
       needsHotels,
       needsPlaces,
       destination: destination || undefined,
-      tripType
+      tripType,
+      budget: budget.hasBudget ? budget.amount : undefined,
     };
+  }
+
+  const clarificationText = (result: { needs_clarification?: boolean; follow_up_question?: string } | null) => {
+    if (result?.needs_clarification && result.follow_up_question) {
+      return result.follow_up_question
+    }
+    return null
+  }
+
+  const flightResultText = (result: any, data: TravelData) => {
+    const flights = data.raw_data?.flights || []
+    if (flights.length > 0) {
+      return formatTravelResponse(data)
+    }
+    const ceiling = result?.data?.price_ceiling
+    const date = result?.extracted_params?.outbound_date
+    if (ceiling) {
+      return `No flights at or under $${ceiling}${date ? ` on ${date}` : ""}.`
+    }
+    return date ? `No flights matched that route on ${date}.` : "No flights matched that route."
   }
 
   // Keep your existing handleSendMessage function with enhanced logging
   const handleSendMessage = async () => {
     if (!inputValue.trim() || isTyping) return
 
+    const typed = inputValue.trim()
+    const startsNewTrip = /\bfrom\b/i.test(typed) && /\bto\b/i.test(typed)
+    const currentInput = pendingQueryRef.current && !startsNewTrip
+      ? `${pendingQueryRef.current} ${typed}`
+      : typed
+    pendingQueryRef.current = null
+
     // ENHANCED: Get comprehensive analysis
-    const comprehensive = nbClassifier.analyzeComprehensive(inputValue);
+    const comprehensive = nbClassifier.analyzeComprehensive(currentInput);
     console.log('📊 Comprehensive Analysis:', {
       category: comprehensive.classification.category,
       confidence: comprehensive.classification.confidence,
@@ -469,13 +481,12 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
     // Keep all your existing message handling exactly as is
     const userMessage: Message = {
       id: Date.now().toString(),
-      content: inputValue,
+      content: currentInput,
       sender: "user",
       timestamp: new Date(),
     }
 
     setMessages((prev) => [...prev, userMessage])
-    const currentInput = inputValue
     setInputValue("")
     setIsTyping(true)
 
@@ -489,7 +500,7 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
         console.log('🤖 Non-travel query detected, using natural language response...');
 
         try {
-          const naturalResponse = await fetch('https://globetrail-ysb8.onrender.com/api/chat/natural', {
+          const naturalResponse = await fetch(`${API_BASE_URL}/api/chat/natural`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -527,7 +538,7 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
 
       if (searchIntent.needsFlights) {
         console.log('🛫 Searching flights...')
-        const flightsResponse = await fetch('https://globetrail-ysb8.onrender.com/api/flights/search', {
+        const flightsResponse = await fetch(`${API_BASE_URL}/api/flights/search`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -535,7 +546,8 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
           body: JSON.stringify({
             message: currentInput,
             user_id: "hackathon_user",
-            trip_type: searchIntent.tripType
+            trip_type: searchIntent.tripType,
+            budget: searchIntent.budget
           })
         });
 
@@ -550,14 +562,15 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
       if (searchIntent.needsHotels) {
         console.log('🏨 Searching hotels...')
         try {
-          const hotelsResponse = await fetch('https://globetrail-ysb8.onrender.com/api/hotels/search', {
+          const hotelsResponse = await fetch(`${API_BASE_URL}/api/hotels/search`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
               message: currentInput,
-              user_id: "hackathon_user"
+              user_id: "hackathon_user",
+              budget: searchIntent.budget
             })
           });
 
@@ -579,7 +592,7 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
           }
 
           if (destination) {
-            const placesResponse = await fetch('https://globetrail-ysb8.onrender.com/api/places/search', {
+            const placesResponse = await fetch(`${API_BASE_URL}/api/places/search`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -605,6 +618,18 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
         } catch (error) {
           console.warn('⚠️ Places search failed:', error);
         }
+      }
+
+      const followUp = clarificationText(flightsResult) || clarificationText(hotelsResult) || clarificationText(placesResult)
+      if (followUp) {
+        pendingQueryRef.current = currentInput
+        setMessages((prev) => [...prev, {
+          id: (Date.now() + 1).toString(),
+          content: followUp,
+          sender: "bot",
+          timestamp: new Date(),
+        }])
+        return
       }
 
       // Check if we got any successful API results
@@ -666,7 +691,7 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
           // If places search failed but we have a destination, try natural language fallback for places info
           try {
             console.log('🏛️ Places search failed, trying natural language fallback for destination info...');
-            const placesNaturalResponse = await fetch('https://globetrail-ysb8.onrender.com/api/chat/natural', {
+            const placesNaturalResponse = await fetch(`${API_BASE_URL}/api/chat/natural`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -691,7 +716,10 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
           }
         }
 
-        const formattedContent = formatTravelResponse(combinedData);
+        const otherResults = (combinedData.raw_data?.hotels?.length || 0) + (combinedData.raw_data?.activities?.length || 0)
+        const formattedContent = flightsResult?.data && !(combinedData.raw_data?.flights?.length) && otherResults === 0
+          ? flightResultText(flightsResult, combinedData)
+          : formatTravelResponse(combinedData);
 
         const botMessage: Message = {
           id: (Date.now() + 1).toString(),
@@ -706,7 +734,7 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
         console.log('🤖 No API results available, using natural language response...');
 
         try {
-          const naturalResponse = await fetch('https://globetrail-ysb8.onrender.com/api/chat/natural', {
+          const naturalResponse = await fetch(`${API_BASE_URL}/api/chat/natural`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -751,7 +779,7 @@ const ChatbotSection = forwardRef<ChatbotSectionRef>((props, ref) => {
       // Try to get a natural language response as fallback
       try {
         console.log('🤖 Attempting natural language fallback...');
-        const naturalResponse = await fetch('https://globetrail-ysb8.onrender.com/api/chat/natural', {
+        const naturalResponse = await fetch(`${API_BASE_URL}/api/chat/natural`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
